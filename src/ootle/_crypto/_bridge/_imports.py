@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import secrets
 import struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
 import wasmtime
 
@@ -31,6 +31,11 @@ if TYPE_CHECKING:
     from . import Bridge
 
 _U64_MASK = (1 << 64) - 1
+
+
+def _is_bigint(value: object) -> TypeGuard[int]:
+    """Return ``True`` for Python ``int`` values (including ``Amount``), excluding ``bool``."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _build_handlers(bridge: Bridge) -> dict[str, Callable[..., object]]:
@@ -58,18 +63,20 @@ def _build_handlers(bridge: Bridge) -> dict[str, Callable[..., object]]:
 
     def bigint_get_as_i64(ret_ptr: int, value: object) -> None:
         """Write ``(is_some: i32, _, value: i64)`` for a BigInt, else ``(0, _, 0)``."""
-        is_bigint = isinstance(value, int) and not isinstance(value, bool)
-        raw = value & _U64_MASK if is_bigint and isinstance(value, int) else 0
+        is_bigint = _is_bigint(value)
+        raw = value & _U64_MASK if is_bigint else 0
         _abi.write_bytes(bridge, struct.pack("<i", int(is_bigint)), ret_ptr)
         _abi.write_bytes(bridge, struct.pack("<Q", raw), ret_ptr + 8)
 
     def jsval_eq(a: object, b: object) -> int:
-        """JS ``===``: no cross-type coercion, so ``True`` is not ``1n``."""
+        """JS ``===``: ``int`` subclasses (e.g. ``Amount``) match ``int``; ``bool`` does not."""
+        if _is_bigint(a) and _is_bigint(b):
+            return int(a == b)
         return int(type(a) is type(b) and a == b)
 
     def shr(a: object, b: object) -> object:
         """JS BigInt ``a >> b``; the u128 argument decode splits a value into halves."""
-        if not isinstance(a, int) or not isinstance(b, int):
+        if not _is_bigint(a) or not _is_bigint(b):
             msg = f"shr expects two BigInts, got {type(a).__name__} >> {type(b).__name__}"
             raise TypeError(msg)
         return a >> b

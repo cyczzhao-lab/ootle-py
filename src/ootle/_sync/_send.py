@@ -25,22 +25,27 @@ if TYPE_CHECKING:
     from ootle.wallet import OotleWallet
 
 
+def resolve_crypto(crypto: CryptoProvider | None) -> CryptoProvider:
+    """Return ``crypto`` or load the process-wide singleton WASM provider."""
+    if crypto is None:
+        from ootle._crypto import load_default_provider  # noqa: PLC0415
+
+        return load_default_provider()
+    return crypto
+
+
 def require_wallet_and_crypto(
     wallet: OotleWallet | None, crypto: CryptoProvider | None
 ) -> tuple[OotleWallet, CryptoProvider]:
     """Resolve a (wallet, crypto) pair or raise ``InvalidArgumentError``.
 
-    Used by every write-side client method. ``crypto`` defaults to the
+    Used by signing write-side client methods. ``crypto`` defaults to the
     process-wide singleton when ``None``.
     """
     if wallet is None:
         msg = "client has no wallet attached — cannot sign transactions"
         raise InvalidArgumentError(msg)
-    if crypto is None:
-        from ootle._crypto import load_default_provider  # noqa: PLC0415
-
-        crypto = load_default_provider()
-    return wallet, crypto
+    return wallet, resolve_crypto(crypto)
 
 
 def seal_with_wallet(

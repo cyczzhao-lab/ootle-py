@@ -10,10 +10,14 @@ from typing import Any, cast
 
 import pytest
 
+from ootle import Amount, Network, OotleSecretKey, Output
 from ootle._crypto._bridge import Bridge, _abi, load_default_bridge
 from ootle._crypto._bridge._imports import (
     _build_handlers,  # pyright: ignore[reportPrivateUsage]  # internal access
 )
+from ootle._crypto._wasm_provider import WasmCryptoProvider
+from ootle._types._tari_constants import TARI_TOKEN
+from ootle._types.address import ResourceAddress
 
 
 @pytest.fixture(scope="module")
@@ -97,3 +101,28 @@ def test_bigint_import_handlers(bridge: Bridge) -> None:
         assert _abi.read_bytes(bridge, ptr + 8, 8) == bytes(8)
     finally:
         _abi.free(bridge, ptr, length)
+
+
+def test_bigint_handlers_accept_amount_subclass_and_reject_bool(bridge: Bridge) -> None:
+    handlers = _build_handlers(bridge)
+    jsval_eq = handlers["__wbg___wbindgen_jsval_eq_9fdcd3c0a860dd3b"]
+    shr = handlers["__wbg___wbindgen_shr_56cae1eadababcab"]
+
+    assert jsval_eq(Amount(100), 100) == 1
+    assert jsval_eq(100, Amount(100)) == 1
+    assert jsval_eq(Amount(1), True) == 0
+    with pytest.raises(TypeError):
+        shr(True, 1)
+    with pytest.raises(TypeError):
+        shr(100, False)
+
+    provider = WasmCryptoProvider.load_default()
+    addr = OotleSecretKey.random(Network.LOCAL_NET, crypto=provider).to_address(crypto=provider)
+    out = Output(
+        addr,
+        Amount(100),
+        ResourceAddress(TARI_TOKEN),
+        minimum_value_promise=Amount(10),
+    )
+    res = provider.generate_outputs_statement([out], None)
+    assert len(res.statement.outputs) == 1

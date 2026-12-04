@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from typing import TYPE_CHECKING
+
 import pytest
 
 from ootle._crypto import CryptoProvider
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 from ootle._signing import LocalSigner
 from ootle._types.address import Address
 from ootle._types.keys import OotleSecretKey
@@ -183,3 +189,117 @@ def test_local_signer_can_be_registered_with_real_bridge(
     wallet = OotleWallet(signer)
     assert wallet.default_address == signer.address()
     assert signer.address() in wallet.signers
+
+
+@pytest.mark.parametrize("use_authorizer_variant", [False, True])
+def test_seal_adds_default_authorization_when_main_signer_not_seal_signer(
+    crypto: CryptoProvider, use_authorizer_variant: bool
+) -> None:
+    """Mirrors Rust ``unauthorized_seal_signer_adds_default_authorization_in_canonical_order``."""
+    sk_a = OotleSecretKey.random(Network.LOCAL_NET, crypto=crypto)
+    sk_b = OotleSecretKey.random(Network.LOCAL_NET, crypto=crypto)
+    signer_a = LocalSigner(sk_a)
+    signer_b = LocalSigner(sk_b)
+    wallet = OotleWallet(signer_a)
+    wallet.register(signer_b)
+
+    pk_a_hex = signer_a.address().owner_pk.hex()
+    pk_b_hex = signer_b.address().owner_pk.hex()
+    main_signer: object = {"Authorizer": pk_a_hex} if use_authorizer_variant else "None"
+    unsigned_body: dict[str, object] = {
+        "network": Network.LOCAL_NET.value,
+        "fee_instructions": [],
+        "instructions": [],
+        "inputs": [],
+        "min_epoch": None,
+        "max_epoch": 100,
+        "main_signer": main_signer,
+        "dry_run": False,
+        "blobs": [],
+        "nonce": 0,
+    }
+    req = TransactionRequest(transaction=UnsignedTransaction(json=json.dumps(unsigned_body)))
+    sealed = wallet.seal(req, crypto=crypto)
+    doc = json.loads(sealed.json)["V2"]
+    sig_pks = [s["public_key"] for s in doc["body"]["signatures"]]
+    assert sig_pks == sorted([pk_a_hex, pk_b_hex])
+    assert crypto.bor_encode_transaction(sealed.json)
+
+
+def test_seal_does_not_resign_already_authorized_cosigner(crypto: CryptoProvider) -> None:
+    """Pre-authorized co-signers in ``request.authorizations`` are not invoked a second time."""
+    sk_a = OotleSecretKey.random(Network.LOCAL_NET, crypto=crypto)
+    sk_b = OotleSecretKey.random(Network.LOCAL_NET, crypto=crypto)
+    signer_a = LocalSigner(sk_a)
+    inner_b = LocalSigner(sk_b)
+    calls = 0
+
+    class _CountingSigner:
+        def address(self) -> Address:
+            return inner_b.address()
+
+        def add_signature(
+            self,
+            tx_json: str,
+            seal_pk: bytes,
+            authorizers: Sequence[bytes],
+            *,
+            crypto: CryptoProvider,
+        ) -> str:
+            nonlocal calls
+            calls += 1
+            return inner_b.add_signature(tx_json, seal_pk, authorizers, crypto=crypto)
+
+        def seal(self, tx_json: str, *, crypto: CryptoProvider) -> str:
+            return inner_b.seal(tx_json, crypto=crypto)
+
+    wallet = OotleWallet(signer_a)
+    wallet.register(_CountingSigner())
+
+    unsigned_body: dict[str, object] = {
+        "network": Network.LOCAL_NET.value,
+        "fee_instructions": [],
+        "instructions": [],
+        "inputs": [],
+        "min_epoch": None,
+        "max_epoch": 100,
+        "main_signer": "SealSigner",
+        "dry_run": False,
+        "blobs": [],
+        "nonce": 0,
+    }
+    unsigned = UnsignedTransaction(json=json.dumps(unsigned_body))
+    auth_b = wallet.authorize(
+        inner_b.address(),
+        unsigned,
+        authorizers=[inner_b.address().owner_pk],
+        crypto=crypto,
+    )
+    assert calls == 1
+    pre_sig = json.loads(auth_b.json)["signatures"][0]["signature"]
+
+    sealed = wallet.seal(
+        TransactionRequest(transaction=unsigned).add_authorization(auth_b),
+        crypto=crypto,
+    )
+    assert calls == 1
+    post_sigs = json.loads(sealed.json)["V2"]["body"]["signatures"]
+    assert len(post_sigs) == 1
+    assert post_sigs[0]["signature"] == pre_sig
+
+
+def test_seal_handles_non_dict_and_wrapped_json_in_main_signer_check() -> None:
+    crypto = MockCryptoProvider()
+    addr_a = _addr(crypto, 0x01)
+    wallet = OotleWallet(StubSigner(addr=addr_a, label="a"))
+    # Non-dict JSON defaults to seal-signer authorized.
+    sealed_arr = wallet.seal(
+        TransactionRequest(transaction=UnsignedTransaction(json="[]")), crypto=crypto
+    )
+    assert sealed_arr.json == "sealed(a):[]"
+    # Wrapped UnsealedTransactionV1 JSON with main_signer="None" adds default authorization.
+    wrapped = json.dumps({"transaction": {"main_signer": "None"}, "signatures": []})
+    sealed_wrapped = wallet.seal(
+        TransactionRequest(transaction=UnsignedTransaction(json=wrapped)), crypto=crypto
+    )
+    assert "sig(a,seal=01,auth=[01])" in sealed_wrapped.json

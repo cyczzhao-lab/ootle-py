@@ -170,15 +170,14 @@ class AsyncIndexerTransport:
         of raising. Any other 4xx/5xx, timeout, or network error raises.
         """
         full_url = f"{self.url}/{path.lstrip('/')}"
-        relative = f"/{path.lstrip('/')}"
         logger.debug("indexer request: %s %s", method, full_url)
         try:
-            resp = await self._client.request(method, relative, json=json, params=params)
+            resp = await self._client.request(method, full_url, json=json, params=params)
         except httpx.TimeoutException as exc:
             raise IndexerClientError(
                 f"indexer request timed out: {method} {path}", status=None, body="", url=full_url
             ) from exc
-        except httpx.NetworkError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise IndexerClientError(
                 f"indexer request failed: {method} {path}: {exc}",
                 status=None,

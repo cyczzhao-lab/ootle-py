@@ -76,3 +76,21 @@ def test_send_transaction_returns_pending_handle(
     body = posts[0].read().decode()
     assert "envelope" not in body  # the mock returns a hex digest, not the literal "envelope"
     assert "transaction" in body
+
+
+def test_send_transaction_without_wallet_succeeds(
+    httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Broadcasting an already-sealed transaction does not require a wallet on the client."""
+    _stub_events_stream(monkeypatch)
+    mock_network(httpx_mock)
+    httpx_mock.add_response(
+        url="http://idx/transactions", method="POST", json={"transaction_id": "tx_walletless"}
+    )
+    sealed = _wallet().seal(
+        TransactionRequest(transaction=UnsignedTransaction(json="{}")),
+        crypto=MockCryptoProvider(),
+    )
+    with OotleClient.connect("http://idx", crypto=MockCryptoProvider()) as client:
+        pending = client.send_transaction(sealed)
+    assert pending.tx_id == "tx_walletless"

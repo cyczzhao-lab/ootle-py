@@ -8,12 +8,14 @@ WASM bridge is sync.
 
 from __future__ import annotations
 
+import json
 import logging
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
+from ootle._types._tx_body import MAIN_SIGNER_SEAL_SIGNER
 from ootle._types.transaction import Transaction, TransactionAuthorization, UnsignedTransaction
-from ootle._wallet_seal import authorizer_set, seal_request
+from ootle._wallet_seal import authorization_keys, authorizer_set, seal_request
 from ootle.errors import (
     DefaultSignerNotSetError,
     InvalidArgumentError,
@@ -67,11 +69,7 @@ class OotleWallet:
             self._default_address = address
 
     def set_default(self, address: Address) -> None:
-        """Switch the default signer.
-
-        Raises:
-            KeyProviderNotFoundError: ``address`` is not registered.
-        """
+        """Switch the default signer; raises ``KeyProviderNotFoundError`` if unregistered."""
         if address not in self._signers:
             raise KeyProviderNotFoundError(
                 f"no signer registered for {address.bech32m}", address=address
@@ -80,11 +78,7 @@ class OotleWallet:
 
     @property
     def default_address(self) -> Address:
-        """The address of the current default signer.
-
-        Raises:
-            DefaultSignerNotSetError: The wallet has no signers registered.
-        """
+        """The current default signer's address; raises ``DefaultSignerNotSetError`` if unset."""
         if self._default_address is None:
             msg = "wallet has no default signer"
             raise DefaultSignerNotSetError(msg)
@@ -103,16 +97,7 @@ class OotleWallet:
         authorizers: Iterable[bytes],
         crypto: CryptoProvider,
     ) -> TransactionAuthorization:
-        """Co-sign ``unsigned`` with the signer registered at ``address``.
-
-        The co-signature commits to the wallet's default (seal) signer's
-        owner public key and to ``authorizers``: the owner public key of
-        every co-signer, ``address``'s included. Every co-signer must sign
-        over the same set, and the sealed transaction must carry an
-        authorization from each key in it.
-
-        Returns the resulting :class:`TransactionAuthorization`.
-        """
+        """Co-sign ``unsigned`` with ``address`` over the seal signer and ``authorizers``."""
         signer = self._signers.get(address)
         if signer is None:
             raise KeyProviderNotFoundError(
@@ -126,20 +111,18 @@ class OotleWallet:
         return TransactionAuthorization(json=signed_json)
 
     def seal(self, request: TransactionRequest, *, crypto: CryptoProvider) -> Transaction:
-        """Apply all authorisations and seal with the default signer.
-
-        Order: every authorisation in ``request.authorizations`` is
-        folded into the transaction JSON, then every non-default
-        registered signer adds its signature, and finally the default
-        signer seals. The authorizer set is the folded authorisations'
-        keys plus every non-default signer's, so a co-signer that signed
-        earlier must have signed over that same set.
-        """
+        """Apply all authorisations and seal with the default signer."""
         if request.transaction is None:
             msg = "TransactionRequest.transaction is None — nothing to seal"
             raise InvalidArgumentError(msg)
         default = self._require_default()
-        cosigners = [s for a, s in self._signers.items() if a != self._default_address]
+        already_signed = set(authorization_keys(request.authorizations))
+        candidates = (
+            list(self._signers.values())
+            if not _is_seal_signer_authorized(request.transaction.json)
+            else [s for a, s in self._signers.items() if a != self._default_address]
+        )
+        cosigners = [s for s in candidates if s.address().owner_pk not in already_signed]
         sealed = seal_request(
             default, cosigners, request.transaction, request.authorizations, crypto=crypto
         )
@@ -195,3 +178,17 @@ class OotleWallet:
         if key is None and revealed > 0:
             key = self.default_address.owner_pk
         return generate_outputs_statement(self._crypto, specs, revealed, key)
+
+
+def _is_seal_signer_authorized(tx_json: str) -> bool:
+    try:
+        raw: object = json.loads(tx_json)
+    except ValueError:
+        return True
+    if not isinstance(raw, dict):
+        return True
+    doc = cast("dict[str, object]", raw)
+    inner = doc.get("transaction")
+    if isinstance(inner, dict):
+        doc = cast("dict[str, object]", inner)
+    return doc.get("main_signer", MAIN_SIGNER_SEAL_SIGNER) == MAIN_SIGNER_SEAL_SIGNER

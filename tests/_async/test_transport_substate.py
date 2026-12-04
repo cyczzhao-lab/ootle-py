@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 from pytest_httpx import HTTPXMock
 
+from ootle._async._substates import get_substate
 from ootle._async._transport import AsyncIndexerTransport
 from ootle._types.substate import SubstateId, VaultSubstateValue
+from ootle.errors import IndexerClientError
 from tests._helpers.encoded import encoded
 
 
@@ -75,3 +78,15 @@ async def test_fetch_substates_chunks_at_20(httpx_mock: HTTPXMock) -> None:
     assert out == {}
     posted = [r for r in httpx_mock.get_requests() if r.url.path == "/substates/fetch"]
     assert len(posted) == 2
+
+
+async def test_get_substate_404_percent_encodes_error_url(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="http://idx/substates/utxo_res%2F1%230",
+        status_code=404,
+    )
+    async with AsyncIndexerTransport("http://idx") as transport:
+        with pytest.raises(IndexerClientError) as exc:
+            await get_substate(transport, SubstateId("utxo_res/1#0"))
+    assert exc.value.status == 404
+    assert exc.value.url == "http://idx/substates/utxo_res%2F1%230"

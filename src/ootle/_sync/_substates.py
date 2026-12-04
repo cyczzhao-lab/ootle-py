@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from ootle.errors import IndexerClientError
 
@@ -18,7 +19,7 @@ def get_substate(transport: IndexerTransport, id: SubstateId) -> Substate:
     substate = transport.fetch_substate(id)
     if substate is not None:
         return substate
-    url = f"{transport.url}/substates/{id.opaque}"
+    url = f"{transport.url}/substates/{quote(id.opaque, safe='')}"
     raise IndexerClientError(
         f"substate not found: {id.opaque}", status=HTTP_NOT_FOUND, body="", url=url
     )
