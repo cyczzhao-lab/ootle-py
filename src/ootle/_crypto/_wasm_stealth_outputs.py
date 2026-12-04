@@ -29,16 +29,21 @@ if TYPE_CHECKING:
     from ootle._types.stealth import Output, RevealedOutput, StealthTransferStatement
 
 
+_DEFAULT_PAY_TO: dict[str, Any] = {"StealthPublicKey": {}}
+
+
 def _pay_to_json(pay_to: dict[str, Any]) -> str | None:
     """Map the Python ``pay_to`` dict to the Rust ``PayTo`` JSON the export expects.
 
-    Rust ``PayTo`` is the unit string ``"StealthPublicKey"`` (the default) or
-    ``{"AccessRule": <rule>}``. The Python default ``{"StealthPublicKey": {}}``
-    maps to the unit variant — passed as ``None`` so the export uses its default.
+    Rust ``PayTo`` is ``"StealthPublicKey"`` (the default unit variant) or one
+    of the TIP-0006 script-gated variants (``AccessRule``, ``TemplateFunction``,
+    ``Conditions``). Only the Python default sentinel ``{"StealthPublicKey": {}}``
+    maps to ``None``; every other mapping is forwarded verbatim so script-gated
+    outputs commit a ``Script`` root and malformed ``pay_to`` dicts fail fast.
     """
-    if "AccessRule" in pay_to:
-        return json.dumps(pay_to, separators=(",", ":"))
-    return None
+    if pay_to == _DEFAULT_PAY_TO:
+        return None
+    return json.dumps(pay_to, separators=(",", ":"))
 
 
 class WasmStealthOutputsMixin:
@@ -91,7 +96,12 @@ class WasmStealthOutputsMixin:
                 pl,
                 output.minimum_value_promise,
             )
-            return take_str_result(b, ret, context="generate_outputs_statement")
+            witness_json = take_str_result(b, ret, context="generate_outputs_statement")
+        if output.utxo_tag is None:
+            return witness_json
+        witness_obj = cast("dict[str, Any]", json.loads(witness_json))
+        witness_obj["tag"] = output.utxo_tag
+        return json.dumps(witness_obj, separators=(",", ":"))
 
     def _outputs_statement_from_witnesses(
         self,

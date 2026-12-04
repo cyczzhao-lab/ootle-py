@@ -119,6 +119,26 @@ def test_output_from_json_preserves_explicit_empty_pay_to() -> None:
     assert out.pay_to == {}
 
 
+def test_output_from_json_normalises_rust_unit_pay_to_and_rejects_bad_types() -> None:
+    data: dict[str, Any] = {
+        "resource_address": "resource_abc",
+        "amount": 10,
+        "pay_to": "StealthPublicKey",
+    }
+    assert Output.from_json(data, destination=_addr()).pay_to == {"StealthPublicKey": {}}
+    with pytest.raises(TypeError, match="pay_to"):
+        Output.from_json(
+            {"resource_address": "resource_abc", "amount": 10, "pay_to": 123},
+            destination=_addr(),
+        )
+    with pytest.raises(TypeError, match="utxo_tag"):
+        Output(destination=_addr(), amount=10, resource_address=_RESOURCE, utxo_tag=True)
+    with pytest.raises(TypeError, match="minimum_value_promise"):
+        Output(
+            destination=_addr(), amount=10, resource_address=_RESOURCE, minimum_value_promise=True
+        )
+
+
 def test_mask_rejects_wrong_length() -> None:
     with pytest.raises(ValueError, match="Mask"):
         Mask(raw=b"\x00" * 31)

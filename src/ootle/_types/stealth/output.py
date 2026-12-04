@@ -27,7 +27,7 @@ The Python mirror:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final, Self
+from typing import TYPE_CHECKING, Any, Final, Self, cast
 
 from ootle._types._json_helpers import require_str
 from ootle._types.stealth._json import bytes_to_hex, require_int
@@ -102,6 +102,17 @@ class Output:
 
     def __post_init__(self) -> None:
         positive_amount(self.amount)
+        if not isinstance(self.pay_to, dict):  # pyright: ignore[reportUnnecessaryIsInstance]  # runtime guard
+            msg = f"pay_to must be a dict, got {type(self.pay_to).__name__}"
+            raise TypeError(msg)
+        if isinstance(self.minimum_value_promise, bool) or not isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]  # runtime guard
+            self.minimum_value_promise, int
+        ):
+            msg = (
+                "minimum_value_promise must be a non-negative int, "
+                f"got {type(self.minimum_value_promise).__name__}"
+            )
+            raise TypeError(msg)
         if self.minimum_value_promise < 0:
             msg = f"minimum_value_promise must be non-negative, got {self.minimum_value_promise}"
             raise ValueError(msg)
@@ -111,9 +122,13 @@ class Output:
                 f"got {len(self.resource_view_key)}"
             )
             raise ValueError(msg)
-        if self.utxo_tag is not None and (self.utxo_tag < 0 or self.utxo_tag > _U32_MAX):
-            msg = f"utxo_tag must fit in a u32, got {self.utxo_tag}"
-            raise ValueError(msg)
+        if self.utxo_tag is not None:
+            if isinstance(self.utxo_tag, bool) or not isinstance(self.utxo_tag, int):  # pyright: ignore[reportUnnecessaryIsInstance]  # runtime guard
+                msg = f"utxo_tag must be an int when provided, got {type(self.utxo_tag).__name__}"
+                raise TypeError(msg)
+            if self.utxo_tag < 0 or self.utxo_tag > _U32_MAX:
+                msg = f"utxo_tag must fit in a u32, got {self.utxo_tag}"
+                raise ValueError(msg)
 
     def to_json(self) -> dict[str, Any]:
         """Encode to the canonical ``Output`` wire shape."""
@@ -150,7 +165,15 @@ class Output:
             view_key = bytes.fromhex(view_key_raw)
         raw_pay_to = data.get("pay_to")
         default_pay_to: dict[str, Any] = {"StealthPublicKey": {}}
-        pay_to: dict[str, Any] = raw_pay_to if raw_pay_to is not None else default_pay_to
+        if raw_pay_to is None or raw_pay_to == "StealthPublicKey":
+            pay_to: dict[str, Any] = default_pay_to
+        elif isinstance(raw_pay_to, dict):
+            pay_to = cast("dict[str, Any]", raw_pay_to)
+        else:
+            msg = f"pay_to must be a dict or 'StealthPublicKey', got {type(raw_pay_to).__name__}"
+            raise TypeError(msg)
+        raw_mvp = data.get("minimum_value_promise")
+        mvp = 0 if raw_mvp is None else require_int(data, "minimum_value_promise")
         return cls(
             destination=destination,
             amount=require_int(data, "amount"),
@@ -159,5 +182,5 @@ class Output:
             memo=data.get("memo"),
             pay_to=pay_to,
             utxo_tag=data.get("utxo_tag"),
-            minimum_value_promise=int(data.get("minimum_value_promise") or 0),
+            minimum_value_promise=mvp,
         )

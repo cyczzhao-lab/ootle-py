@@ -30,13 +30,15 @@ def decrypt_owned_utxo(
     crypto: object,
     view_secret: bytes,
     utxo: Substate,
+    *,
+    skip_memo: bool = False,
 ) -> DecryptedData | None:
     """Decrypt a stealth UTXO this wallet owns via the AEAD owner-read.
 
     Derives the AEAD key from ``view_secret`` and the output's
-    ``public_nonce`` to recover the value + spend mask — the read a
-    *recipient* performs for an inbound stealth output. Returns ``None``
-    when ``utxo`` is not a parseable stealth UTXO.
+    ``public_nonce`` to recover the value, spend mask, and optional memo —
+    the read a *recipient* performs for an inbound stealth output. Returns
+    ``None`` when ``utxo`` is not a parseable stealth UTXO.
     """
     parsed = parse_substate_utxo(utxo)
     if parsed is None:
@@ -51,7 +53,7 @@ def decrypt_owned_utxo(
             body.encrypted_data,
             sender_public_nonce=body.public_nonce,
             view_secret=view_secret,
-            skip_memo=True,
+            skip_memo=skip_memo,
         )
     )
 
@@ -71,12 +73,18 @@ class ClientStealthReadsMixin:
 
     _crypto: CryptoProvider | None
 
-    def decrypt_owned_utxo(self, view_secret: bytes, utxo: Substate) -> DecryptedData | None:
+    def decrypt_owned_utxo(
+        self,
+        view_secret: bytes,
+        utxo: Substate,
+        *,
+        skip_memo: bool = False,
+    ) -> DecryptedData | None:
         """Decrypt a stealth UTXO this wallet owns (AEAD owner-read).
 
-        Recovers the value + spend mask of an inbound stealth output from its
-        encrypted data, using the recipient view secret and the output's sender
-        public nonce — the read a recipient performs. Returns ``None`` if
-        ``utxo`` is not a parseable stealth UTXO.
+        Recovers the value, spend mask, and optional memo of an inbound stealth
+        output from its encrypted data, using the recipient view secret and the
+        output's sender public nonce — the read a recipient performs. Returns
+        ``None`` if ``utxo`` is not a parseable stealth UTXO.
         """
-        return decrypt_owned_utxo(self._crypto, view_secret, utxo)
+        return decrypt_owned_utxo(self._crypto, view_secret, utxo, skip_memo=skip_memo)

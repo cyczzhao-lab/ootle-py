@@ -31,13 +31,13 @@ def _make_output(
     amount: int,
     *,
     pay_to: dict[str, object] | None = None,
+    utxo_tag: int | None = None,
 ) -> Output:
     owner_sk, view_sk = provider.generate_ootle_secret_key()
     owner_pk, view_pk = provider.ootle_public_key_from_secret(owner_sk, view_sk)
     dest = Address.from_keys(owner_pk, view_pk, Network.LOCAL_NET, crypto=provider)
-    if pay_to is None:
-        return Output(destination=dest, amount=amount, resource_address=_RESOURCE)
-    return Output(destination=dest, amount=amount, resource_address=_RESOURCE, pay_to=pay_to)
+    resolved_pay_to: dict[str, object] = {"StealthPublicKey": {}} if pay_to is None else pay_to
+    return Output(dest, amount, _RESOURCE, pay_to=resolved_pay_to, utxo_tag=utxo_tag)
 
 
 def _single_witness(provider: WasmCryptoProvider, amount: int) -> StealthOutputsStatementResult:
@@ -93,6 +93,53 @@ def test_generate_outputs_statement_honours_access_rule(provider: WasmCryptoProv
     auth = result.statement.outputs[0].auth
     assert set(auth) == {"Script"}
     assert len(bytes.fromhex(auth["Script"])) == 32
+
+
+@pytest.mark.parametrize(
+    "pay_to",
+    [
+        {"Conditions": [[{"Builtin": {"AfterEpoch": 500}}]]},
+        {"TemplateFunction": {"template": "00" * 32, "function": "check", "args": []}},
+    ],
+)
+def test_generate_outputs_statement_honours_script_pay_to_variants(
+    provider: WasmCryptoProvider,
+    pay_to: dict[str, object],
+) -> None:
+    """``PayTo::Conditions`` and ``PayTo::TemplateFunction`` must commit a Script root."""
+    output = _make_output(provider, 500, pay_to=pay_to)
+    result = provider.generate_outputs_statement(specs=[output], revealed_output=None)
+    auth = result.statement.outputs[0].auth
+    assert set(auth) == {"Script"}
+    assert len(bytes.fromhex(auth["Script"])) == 32
+
+
+@pytest.mark.parametrize("bad_pay_to", [{}, {"UnknownVariant": {}}])
+def test_generate_outputs_statement_rejects_malformed_pay_to(
+    provider: WasmCryptoProvider,
+    bad_pay_to: dict[str, object],
+) -> None:
+    """Non-default malformed ``pay_to`` dicts fail fast rather than falling back to a key."""
+    output = _make_output(provider, 500, pay_to=bad_pay_to)
+    with pytest.raises(CryptoBridgeError):
+        provider.generate_outputs_statement(specs=[output], revealed_output=None)
+
+
+def test_generate_outputs_statement_preserves_explicit_utxo_tag(
+    provider: WasmCryptoProvider,
+) -> None:
+    """Explicit ``Output.utxo_tag`` overrides the KDF-derived tag and still validates."""
+    outputs = [_make_output(provider, 400, utxo_tag=0), _make_output(provider, 600, utxo_tag=999)]
+    result = provider.generate_outputs_statement(specs=outputs, revealed_output=None)
+    assert [o.tag for o in result.statement.outputs] == [0, 999]
+    raw_sig = provider.generate_balance_proof_signature(
+        Mask(bytes(32)),
+        result.output_mask,
+        json.dumps({"inputs": [], "revealed_amount": 1000}),
+        json.dumps(result.statement.to_json()),
+        "[]",
+    )
+    provider.validate_transfer(_build_transfer(raw_sig, 1000, result))
 
 
 def test_outputs_statement_aggregates_single_witness(provider: WasmCryptoProvider) -> None:
