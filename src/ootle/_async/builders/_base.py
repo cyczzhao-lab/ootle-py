@@ -64,7 +64,14 @@ class BuilderBase:
         if wallet is None:
             msg = "client has no wallet attached — cannot resolve default signer"
             raise InvalidArgumentError(msg)
-        return wallet.default_address
+        address = wallet.default_address
+        if address.network != self._client.network:
+            msg = (
+                f"default signer network ({address.network.name}) does not match "
+                f"client network ({self._client.network.name})"
+            )
+            raise InvalidArgumentError(msg)
+        return address
 
     def add_input(self, requirement: SubstateRequirement) -> Self:
         """Add a substate requirement to the transaction's inputs."""

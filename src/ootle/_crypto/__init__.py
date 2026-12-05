@@ -56,7 +56,7 @@ def ensure_stealth_capable(crypto: object | None) -> CryptoProvider:
     """
     if crypto is None:
         return WasmCryptoProvider.load_default()
-    missing = [name for name in _STEALTH_METHODS if not hasattr(crypto, name)]
+    missing = [name for name in _STEALTH_METHODS if not callable(getattr(crypto, name, None))]
     if missing:
         msg = f"configured CryptoProvider is missing stealth methods: {', '.join(missing)}"
         raise InvalidArgumentError(msg)

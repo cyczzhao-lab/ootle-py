@@ -8,44 +8,66 @@ delegate to the WASM crypto bridge.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Self, override
+from typing import TYPE_CHECKING, Final, Self, override
 
 from ootle._types.address import Address
+from ootle._types.network import Network
+from ootle.errors import InvalidArgumentError
 
 if TYPE_CHECKING:
     from ootle._crypto import CryptoProvider
-    from ootle._types.network import Network
+
+_KEY_BYTES_LEN: Final[int] = 32
+
+
+def _require_key_bytes(value: object, field_name: str) -> None:
+    if not isinstance(value, bytes):
+        msg = f"{field_name} must be bytes, got {type(value).__name__}"
+        raise InvalidArgumentError(msg)
+    if len(value) != _KEY_BYTES_LEN:
+        msg = f"{field_name} must be {_KEY_BYTES_LEN} bytes, got {len(value)}"
+        raise InvalidArgumentError(msg)
+
+
+def _require_network(value: object) -> Network:
+    if not isinstance(value, Network):
+        msg = f"network must be a Network enum member, got {type(value).__name__}"
+        raise InvalidArgumentError(msg)
+    return value
 
 
 @dataclass(frozen=True, slots=True)
 class OotlePublicKey:
-    """The two Ristretto public keys an Ootle account exposes."""
+    """The two 32-byte Ristretto public keys an Ootle account exposes."""
 
     owner_pk: bytes
     view_pk: bytes
 
+    def __post_init__(self) -> None:
+        _require_key_bytes(self.owner_pk, "owner_pk")
+        _require_key_bytes(self.view_pk, "view_pk")
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class OotleSecretKey:
-    """An Ootle account's two secret keys.
-
-    Attributes:
-        network: The network these keys are bound to.
-        owner_secret: 32-byte owner (account spending) Ristretto secret.
-        view_secret: 32-byte view-only Ristretto secret (decrypts inbound
-            stealth UTXOs in v2).
-    """
+    """An Ootle account's two secret keys."""
 
     network: Network
     owner_secret: bytes
     view_secret: bytes
 
+    def __post_init__(self) -> None:
+        _require_network(self.network)
+        _require_key_bytes(self.owner_secret, "owner_secret")
+        _require_key_bytes(self.view_secret, "view_secret")
+
     @classmethod
     def random(cls, network: Network, *, crypto: CryptoProvider | None = None) -> Self:
         """Generate a fresh ``(owner_secret, view_secret)`` pair."""
+        net = _require_network(network)
         provider = _resolve_crypto(crypto)
         owner, view = provider.generate_ootle_secret_key()
-        return cls(network=network, owner_secret=owner, view_secret=view)
+        return cls(network=net, owner_secret=owner, view_secret=view)
 
     def public_keys(self, *, crypto: CryptoProvider | None = None) -> OotlePublicKey:
         """Derive the ``(owner_pk, view_pk)`` pair via the bridge."""

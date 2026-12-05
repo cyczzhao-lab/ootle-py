@@ -17,10 +17,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Self
 
+from ootle.errors import InvalidArgumentError
+
 if TYPE_CHECKING:
     from ootle._types.reject_reason import RejectReason
 
 OutcomeKind = Literal["commit", "only_fee_commit", "reject"]
+_VALID_KINDS = frozenset({"commit", "only_fee_commit", "reject"})
+
+
+def _validate_outcome(kind: object, reason: object, reject_reason: object) -> None:
+    if not isinstance(kind, str) or kind not in _VALID_KINDS:
+        msg = f"TransactionOutcome.kind must be one of {sorted(_VALID_KINDS)}, got {kind!r}"
+        raise InvalidArgumentError(msg)
+    if kind == "commit":
+        if reason is not None or reject_reason is not None:
+            msg = "TransactionOutcome with kind='commit' cannot carry reason or reject_reason"
+            raise InvalidArgumentError(msg)
+    elif not isinstance(reason, str):
+        msg = f"TransactionOutcome with kind={kind!r} requires a string reason"
+        raise InvalidArgumentError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +46,9 @@ class TransactionOutcome:
     kind: OutcomeKind
     reason: str | None = None
     reject_reason: RejectReason | None = None
+
+    def __post_init__(self) -> None:
+        _validate_outcome(self.kind, self.reason, self.reject_reason)
 
     @classmethod
     def commit(cls) -> Self:

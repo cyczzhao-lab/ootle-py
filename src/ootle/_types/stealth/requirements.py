@@ -19,12 +19,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Self
 
+from ootle._types.address import Address
+from ootle.errors import InvalidArgumentError
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
 
-    from ootle._types.address import Address
-
 _RISTRETTO_PUBLIC_KEY_LEN: Final[int] = 32
+
+
+def _validate_requirement(signer: object, nonce: object) -> None:
+    if not isinstance(signer, Address):
+        msg = f"signer must be an Address, got {type(signer).__name__}"
+        raise InvalidArgumentError(msg)
+    if not isinstance(nonce, bytes):
+        msg = f"public_nonce must be bytes, got {type(nonce).__name__}"
+        raise InvalidArgumentError(msg)
+    if len(nonce) != _RISTRETTO_PUBLIC_KEY_LEN:
+        msg = f"public_nonce must be {_RISTRETTO_PUBLIC_KEY_LEN} bytes, got {len(nonce)}"
+        raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,12 +52,7 @@ class StealthSignerRequirement:
     public_nonce: bytes
 
     def __post_init__(self) -> None:
-        if len(self.public_nonce) != _RISTRETTO_PUBLIC_KEY_LEN:
-            msg = (
-                f"public_nonce must be {_RISTRETTO_PUBLIC_KEY_LEN} bytes, "
-                f"got {len(self.public_nonce)}"
-            )
-            raise ValueError(msg)
+        _validate_requirement(self.signer, self.public_nonce)
 
 
 def _dedup(signers: Iterable[StealthSignerRequirement]) -> tuple[StealthSignerRequirement, ...]:
@@ -141,15 +149,15 @@ class SignatureRequirements:
         return self.required_signers[0]
 
     def other_signers(self) -> Iterator[StealthSignerRequirement]:
-        """Yield required signers that are *not* the implicit seal signer.
+        """Yield required signers that are *not* the seal signer.
 
-        Skips the first required signer iff
-        ``!must_sign_with_account_key`` and there is no explicit
-        ``seal_signer`` override — that signer is implicitly the seal.
+        Excludes :meth:`seal_signer` (whether chosen implicitly as the first
+        required signer or supplied via ``seal_signer_override``) so the
+        sealing input is never also asked to authorize.
         """
-        skip = int(not self._must_sign_with_account_key and self.seal_signer_override is None)
-        for i, s in enumerate(self.required_signers):
-            if i < skip:
+        seal = self.seal_signer()
+        for s in self.required_signers:
+            if s == seal:
                 continue
             yield s
 

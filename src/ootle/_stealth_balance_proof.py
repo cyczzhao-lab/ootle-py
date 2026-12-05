@@ -14,6 +14,7 @@ Mirrors the balance-proof half of Rust ``StealthTransfer::prepare``
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ootle._types.stealth import BalanceProofSignature
@@ -26,28 +27,40 @@ if TYPE_CHECKING:
 
 
 _BALANCE_PROOF_LEN = 64
-# The client never builds covenant claims (they come from spending covenant-locked
-# UTXOs), so every balance proof it signs commits to an empty claim list.
 _NO_COVENANT_CLAIMS = "[]"
 
 
 def compact_statement_json(payload: dict[str, Any]) -> str:
-    """Encode a balance-proof statement dict via the canonical stable encoder.
-
-    The WASM ``generateStealthBalanceProofSignature`` export ``serde_json``-
-    re-parses these strings before hashing, so key order is wire-irrelevant.
-    Routing through :func:`dumps_stable` (sorted keys) keeps a single stable
-    encoder and pins the output against dataclass field reorders.
-    """
+    """Encode a balance-proof statement dict via the canonical stable encoder."""
     return dumps_stable(payload).decode("utf-8")
+
+
+def _encode_covenant_claims(covenant_claims: object) -> str:
+    if isinstance(covenant_claims, str | bytes | bytearray) or not isinstance(
+        covenant_claims, Sequence
+    ):
+        msg = f"covenant_claims must be a sequence of claims, got {type(covenant_claims).__name__}"
+        raise InvalidArgumentError(msg)
+    items = list(covenant_claims)  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+    if not items:
+        return _NO_COVENANT_CLAIMS
+    return dumps_stable(items).decode("utf-8")
+
+
+def _require_proof_bytes(raw: object) -> bytes:
+    if not isinstance(raw, bytes):
+        msg = f"balance proof signature must be bytes, got {type(raw).__name__}"
+        raise InvalidArgumentError(msg)
+    if len(raw) != _BALANCE_PROOF_LEN:
+        msg = f"balance proof signature must be {_BALANCE_PROOF_LEN} bytes, got {len(raw)}"
+        raise InvalidArgumentError(msg)
+    return raw
 
 
 def split_balance_proof_bytes(raw: bytes) -> BalanceProofSignature:
     """Split a 64-byte flat signature into ``(public_nonce, signature)``."""
-    if len(raw) != _BALANCE_PROOF_LEN:
-        msg = f"balance proof signature must be {_BALANCE_PROOF_LEN} bytes, got {len(raw)}"
-        raise InvalidArgumentError(msg)
-    return BalanceProofSignature(public_nonce=raw[:32], signature=raw[32:])
+    checked = _require_proof_bytes(raw)
+    return BalanceProofSignature(public_nonce=checked[:32], signature=checked[32:])
 
 
 def sign_balance_proof(
@@ -57,17 +70,15 @@ def sign_balance_proof(
     output_mask: Mask,
     inputs_statement: StealthInputsStatement,
     outputs_statement: StealthOutputsStatement,
+    covenant_claims: Sequence[Any] = (),
 ) -> BalanceProofSignature:
-    """Sign the ``inputs == outputs`` balance proof for a stealth transfer.
-
-    Synchronous: invokes :meth:`StealthCryptoProvider.generate_balance_proof_signature`
-    directly. Async callers offload this whole call onto a worker thread.
-    """
+    """Sign the ``inputs == outputs`` balance proof for a stealth transfer."""
+    claims_json = _encode_covenant_claims(covenant_claims)
     raw = crypto.generate_balance_proof_signature(
         input_mask=input_mask,
         output_mask=output_mask,
         inputs_statement_json=compact_statement_json(inputs_statement.to_json()),
         outputs_statement_json=compact_statement_json(outputs_statement.to_json()),
-        covenant_claims_json=_NO_COVENANT_CLAIMS,
+        covenant_claims_json=claims_json,
     )
     return split_balance_proof_bytes(raw)

@@ -1,11 +1,9 @@
 """WASM runtime loader.
 
-Loads a vendored blob (``ootle_wasm_bg.wasm``, or the ``ootle-wasm-bor``
-decoders), verifies its SHA-256 against the committed ``VERSION`` metadata,
-and instantiates a ``wasmtime`` Engine + Store + Module + Instance for it.
-
-Layers 1-3 never touch ``wasmtime`` directly — this module is the only
-place that imports it.
+Loads a vendored blob (``ootle_wasm_bg.wasm``, or ``ootle-wasm-bor``),
+verifies its SHA-256 against the committed ``VERSION`` metadata, and
+instantiates a ``wasmtime`` Engine + Store + Module + Instance for it.
+Layers 1-3 never touch ``wasmtime`` directly.
 """
 
 from __future__ import annotations
@@ -24,6 +22,9 @@ from ootle.errors import CryptoBridgeError
 logger = logging.getLogger(__name__)
 
 VERSION_FILENAME = "VERSION"
+_VERSION_KEYS = ("upstream", "sha256", "fetched", "source")
+_SHA256_HEX_LEN = 64
+_LOWER_HEX_CHARS = frozenset("0123456789abcdef")
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,11 +39,7 @@ CORE_BLOB = BlobSpec("ootle._crypto.wasm", "ootle_wasm_bg.wasm")
 BOR_BLOB = BlobSpec("ootle._crypto.wasm_bor", "ootle_wasm_bor_bg.wasm")
 
 ImportProvider = Callable[[wasmtime.Store, wasmtime.Module, wasmtime.Linker], None]
-"""Callback that defines all ``__wbg_*`` host imports on a Linker.
-
-Wired by ``_crypto._bridge`` in M0.T4. The runtime stays agnostic to the
-specific bridge implementation.
-"""
+"""Callback that defines all ``__wbg_*`` host imports on a Linker."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,27 +50,30 @@ class _Version:
     source: str
 
 
-_VERSION_LINE_COUNT = 4
-
-
 def _parse_version(text: str) -> _Version:
-    """Parse the four ``key:value`` lines of the ``VERSION`` file by index."""
-    lines = text.splitlines()
-    if len(lines) < _VERSION_LINE_COUNT:
-        msg = f"VERSION must have {_VERSION_LINE_COUNT} lines, got {len(lines)}"
+    """Parse and validate the four ``key: value`` lines of ``VERSION``."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) != len(_VERSION_KEYS):
+        msg = f"VERSION must have {len(_VERSION_KEYS)} lines, got {len(lines)}"
         raise CryptoBridgeError(msg, context="VERSION parse")
-    try:
-        return _Version(
-            upstream=lines[0].split(":", 1)[1].strip(),
-            sha256=lines[1].split(":", 1)[1].strip(),
-            fetched=lines[2].split(":", 1)[1].strip(),
-            source=lines[3].split(":", 1)[1].strip(),
-        )
-    except IndexError as exc:
-        raise CryptoBridgeError(
-            f"VERSION line malformed: {exc}",
-            context="VERSION parse",
-        ) from exc
+    parsed: dict[str, str] = {}
+    for line, expected_key in zip(lines, _VERSION_KEYS, strict=True):
+        key, sep, raw_val = line.partition(":")
+        val = raw_val.strip()
+        if not sep or key.strip() != expected_key or not val:
+            msg = f"VERSION line malformed (expected '{expected_key}: <value>'): {line!r}"
+            raise CryptoBridgeError(msg, context="VERSION parse")
+        parsed[expected_key] = val
+    digest = parsed["sha256"]
+    if len(digest) != _SHA256_HEX_LEN or any(ch not in _LOWER_HEX_CHARS for ch in digest):
+        msg = f"VERSION sha256 must be 64 lowercase hex characters, got {digest!r}"
+        raise CryptoBridgeError(msg, context="VERSION parse")
+    return _Version(
+        upstream=parsed["upstream"],
+        sha256=digest,
+        fetched=parsed["fetched"],
+        source=parsed["source"],
+    )
 
 
 def _read_version(spec: BlobSpec = CORE_BLOB) -> _Version:
@@ -125,25 +125,23 @@ class WasmRuntime:
     def load(
         cls, *, define_imports: ImportProvider | None = None, spec: BlobSpec = CORE_BLOB
     ) -> WasmRuntime:
-        """Load, verify, and instantiate the vendored blob.
-
-        Args:
-            spec: Which vendored blob to load (the core blob by default).
-            define_imports: Callback that registers the ``__wbg_*`` host
-                imports on the Linker. ``None`` installs ``NotImplementedError``
-                stubs — useful only for the M0.T3 smoke path where exports
-                are not yet called.
-        """
+        """Load, verify, and instantiate the vendored blob."""
         blob, version = load_blob(spec)
-        engine = wasmtime.Engine()
-        store = wasmtime.Store(engine)
-        module = wasmtime.Module(engine, blob)
-        linker = wasmtime.Linker(engine)
-        if define_imports is None:
-            _install_stub_imports(store, module, linker)
-        else:
-            define_imports(store, module, linker)
-        instance = linker.instantiate(store, module)
+        try:
+            engine = wasmtime.Engine()
+            store = wasmtime.Store(engine)
+            module = wasmtime.Module(engine, blob)
+            linker = wasmtime.Linker(engine)
+            if define_imports is None:
+                _install_stub_imports(store, module, linker)
+            else:
+                define_imports(store, module, linker)
+            instance = linker.instantiate(store, module)
+        except (wasmtime.WasmtimeError, wasmtime.Trap) as exc:
+            raise CryptoBridgeError(
+                f"failed to instantiate WASM module ({spec.filename}): {exc}",
+                context="instantiate",
+            ) from exc
         memory_export = instance.exports(store).get("memory")
         if not isinstance(memory_export, wasmtime.Memory):
             raise CryptoBridgeError(

@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from ootle.errors import InvalidArgumentError
+
 
 class Network(Enum):
     """Tari L2 network discriminator.
@@ -29,6 +31,19 @@ class Network(Enum):
     ESMERALDA = 0x26
 
 
+def _require_network_member(value: object) -> Network:
+    if not isinstance(value, Network):
+        msg = f"network must be a Network enum member, got {type(value).__name__}"
+        raise InvalidArgumentError(msg)
+    return value
+
+
+def _require_epoch(value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        msg = f"epoch must be a non-negative integer, got {value!r}"
+        raise InvalidArgumentError(msg)
+
+
 @dataclass(frozen=True, slots=True)
 class NetworkInfo:
     """Result of ``GET network`` — the indexer's network identity + epoch.
@@ -41,9 +56,14 @@ class NetworkInfo:
     network: Network
     epoch: int
 
+    def __post_init__(self) -> None:
+        _require_network_member(self.network)
+        _require_epoch(self.epoch)
+
 
 _DEFAULT_INDEXER_URLS: dict[Network, str] = {
     Network.LOCAL_NET: "http://localhost:12500",
+    Network.ESMERALDA: "https://esme-indexer-a.ootle.tari.com",
 }
 
 
@@ -57,11 +77,13 @@ def default_indexer_url(network: Network) -> str:
         The indexer URL.
 
     Raises:
+        InvalidArgumentError: If ``network`` is not a :class:`Network` member.
         NotImplementedError: If ``network`` has no canonical indexer URL
             in v1 (everything except ``LOCAL_NET`` and ``ESMERALDA``).
     """
+    net = _require_network_member(network)
     try:
-        return _DEFAULT_INDEXER_URLS[network]
+        return _DEFAULT_INDEXER_URLS[net]
     except KeyError as exc:
-        msg = f"No default indexer URL is configured for {network.name}"
+        msg = f"No default indexer URL is configured for {net.name}"
         raise NotImplementedError(msg) from exc

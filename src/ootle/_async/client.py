@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Self
+import math
+from typing import TYPE_CHECKING, Self, override
+
+from ootle.errors import InvalidArgumentError
 
 from ._balances import get_account_balance, get_account_balances
 from ._client_builders import make_account, make_component, make_faucet
@@ -33,6 +36,17 @@ if TYPE_CHECKING:
     from ootle.wallet import OotleWallet
 
 
+def _validate_timeout(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        msg = f"transaction_timeout must be a finite positive number, got {type(value).__name__}"
+        raise InvalidArgumentError(msg)
+    timeout = float(value)
+    if not math.isfinite(timeout) or timeout <= 0.0:
+        msg = f"transaction_timeout must be finite and > 0, got {value!r}"
+        raise InvalidArgumentError(msg)
+    return timeout
+
+
 class AsyncOotleClient(ClientWritesMixin, ClientStealthReadsMixin):
     """Async client for the Tari L2 indexer."""
 
@@ -53,15 +67,19 @@ class AsyncOotleClient(ClientWritesMixin, ClientStealthReadsMixin):
         transaction_timeout: float = 60.0,
         crypto: CryptoProvider | None = None,
     ) -> None:
+        self.transaction_timeout = _validate_timeout(transaction_timeout)
         self._transport = transport
         self._network: Network | None = None
         self.wallet = wallet
-        self.transaction_timeout = transaction_timeout
-        # ``None`` defers to the singleton WASM provider lazily — the
-        # write and stealth paths resolve it on first use, so a
-        # read-only client never instantiates the bridge.
+        # None defers WASM bridge instantiation until first write/stealth use.
         self._crypto = crypto
         self._resolver = AsyncTransactionInputResolver(transport)
+
+    @override
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "transaction_timeout":
+            value = _validate_timeout(value)
+        object.__setattr__(self, name, value)
 
     @classmethod
     def connect(
@@ -74,10 +92,11 @@ class AsyncOotleClient(ClientWritesMixin, ClientStealthReadsMixin):
         crypto: CryptoProvider | None = None,
     ) -> Self:
         """Build an unwarmed client. Use as ``async with`` to connect."""
+        validated = _validate_timeout(transaction_timeout)
         return cls(
             AsyncIndexerTransport(url, http_client=http_client),
             wallet,
-            transaction_timeout=transaction_timeout,
+            transaction_timeout=validated,
             crypto=crypto,
         )
 
@@ -106,10 +125,7 @@ class AsyncOotleClient(ClientWritesMixin, ClientStealthReadsMixin):
     def network(self) -> Network:
         """The network captured at :meth:`open`-time. Raises ``RuntimeError`` if unopened."""
         if self._network is None:
-            # The literal portion is kept out of the f-string so that
-            # `unasync` can rewrite `` `await open()` `` → `` `open()` ``
-            # in the generated `_sync/` mirror. `unasync` substitutes
-            # whole STRING tokens but cannot patch FSTRING_MIDDLE content.
+            # Keep literal out of f-string so unasync rewrites `await open()`.
             hint = "call `await open()` first."
             msg = f"{type(self).__name__} has not been opened — {hint}"
             raise RuntimeError(msg)

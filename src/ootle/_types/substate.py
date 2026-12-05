@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from ootle.errors import InvalidArgumentError
+
 if TYPE_CHECKING:
     from ootle._types.address import ResourceAddress, TemplateAddress
     from ootle._types.amount import Amount
@@ -45,8 +47,18 @@ class SubstateRequirement:
     def merge(self, other: SubstateRequirement) -> SubstateRequirement:
         """Cover both declarations of one substate: a write if either is, ``self``'s version first.
 
-        Mirrors upstream ``InputDeclaration::merge``.
+        Mirrors upstream ``InputDeclaration::merge``, rejecting merges across
+        distinct substates or conflicting explicit versions.
         """
+        if self.id != other.id:
+            msg = f"cannot merge requirements for different substates: {self.id!r} vs {other.id!r}"
+            raise InvalidArgumentError(msg)
+        if self.version is not None and other.version is not None and self.version != other.version:
+            msg = (
+                f"cannot merge conflicting versions for {self.id.opaque!r}: "
+                f"{self.version} vs {other.version}"
+            )
+            raise InvalidArgumentError(msg)
         version = self.version if self.version is not None else other.version
         return SubstateRequirement(self.id, version, self.is_write or other.is_write)
 
